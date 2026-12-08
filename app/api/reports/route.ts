@@ -24,6 +24,7 @@ interface ReportPayload {
   category?: unknown;
   lat?: unknown;
   lng?: unknown;
+  districtId?: unknown;
   reporterEmail?: unknown;
   photoPath?: unknown;
   captchaToken?: unknown;
@@ -50,6 +51,12 @@ function isValidNYCCoordinates(lat: number, lng: number): boolean {
 
 function isValidEmail(email: string): boolean {
   return email.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
+}
+
+function isUuid(value: string): boolean {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+    value,
+  );
 }
 
 function getDistrictNumber(name: string): number | null {
@@ -368,6 +375,7 @@ export async function POST(request: Request) {
       typeof body.reporterEmail !== "string" ||
       typeof body.lat !== "number" ||
       typeof body.lng !== "number" ||
+      typeof body.districtId !== "string" ||
       typeof body.captchaToken !== "string" ||
       (body.photoPath !== undefined &&
         body.photoPath !== null &&
@@ -383,6 +391,7 @@ export async function POST(request: Request) {
     const description = body.description.trim();
     const category = body.category.trim();
     const reporterEmail = body.reporterEmail.trim().toLowerCase();
+    const submittedDistrictId = body.districtId.trim();
     const { lat, lng } = body;
 
     if (title.length < 5 || title.length > 120) {
@@ -417,6 +426,13 @@ export async function POST(request: Request) {
       return NextResponse.json(
         { error: "A valid NYC location coordinate is required." },
         { status: 400 }
+      );
+    }
+
+    if (!isUuid(submittedDistrictId)) {
+      return NextResponse.json(
+        { error: "Select a verified Council District before submitting." },
+        { status: 400 },
       );
     }
 
@@ -560,26 +576,63 @@ export async function POST(request: Request) {
       );
     }
 
+    if (districtId !== submittedDistrictId) {
+      return NextResponse.json(
+        {
+          error:
+            "The selected location changed after district verification. Please select the address again.",
+        },
+        { status: 409 },
+      );
+    }
+
     const { data: district, error: districtError } = await supabase
       .from("districts")
-      .select("id, name, jurisdiction, pilot_active")
+      .select("id, name, jurisdiction")
       .eq("id", districtId)
       .eq("jurisdiction", "New York City")
-      .single();
+      .maybeSingle();
 
-    if (districtError || !district) {
+    if (districtError) {
       console.error(
         "District verification failed:",
-        districtError?.message
+        districtError.message
       );
 
       return NextResponse.json(
-        { error: "Unable to verify the council district." },
+        { error: "Unable to retrieve the verified Council District." },
         { status: 503 }
       );
     }
 
-    if (!district.pilot_active) {
+    if (!district) {
+      return NextResponse.json(
+        { error: "The verified Council District is no longer available. Please select the address again." },
+        { status: 409 },
+      );
+    }
+
+    const { data: pilotDistrict, error: pilotDistrictError } = await supabase
+      .from("districts")
+      .select("pilot_active")
+      .eq("id", district.id)
+      .maybeSingle();
+
+    if (pilotDistrictError || !pilotDistrict) {
+      console.error(
+        "Pilot district configuration lookup failed:",
+        pilotDistrictError?.message ?? "The district record was not found.",
+      );
+      return NextResponse.json(
+        {
+          error:
+            "Report submissions are not fully configured yet. Please try again later.",
+        },
+        { status: 503 },
+      );
+    }
+
+    if (!pilotDistrict.pilot_active) {
       return NextResponse.json(
         { error: "Report submissions are not available in this district yet." },
         { status: 422 },

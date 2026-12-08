@@ -24,6 +24,12 @@ type ReportResponse = {
   error?: string;
 };
 
+type DistrictResolveResponse = {
+  districtId?: string | null;
+  districtName?: string | null;
+  error?: string;
+};
+
 const DISTRICT_PENDING = "Resolving Council District...";
 const DISTRICT_UNRESOLVED = "Council District not resolved";
 
@@ -51,6 +57,7 @@ export default function HomePage() {
   const [suggestions, setSuggestions] = useState<AddressSuggestion[]>([]);
   const [selectedLocation, setSelectedLocation] = useState<[number, number] | null>(null);
   const [districtName, setDistrictName] = useState<string | null>(null);
+  const [selectedDistrictId, setSelectedDistrictId] = useState<string | null>(null);
 
   const [locating, setLocating] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -60,29 +67,50 @@ export default function HomePage() {
   const [captchaToken, setCaptchaToken] = useState("");
 
   const geosearchRequestRef = useRef(0);
+  const districtRequestRef = useRef(0);
 
   const resolveDistrictForPoint = useCallback(async (latitude: number, longitude: number) => {
+    const requestId = ++districtRequestRef.current;
     setLocationError("");
     setDistrictName(DISTRICT_PENDING);
+    setSelectedDistrictId(null);
 
     try {
       const response = await fetch(`/api/districts/resolve?lat=${latitude}&lng=${longitude}`);
-      const result: { districtName?: string | null } = await response.json();
-      setDistrictName(response.ok && result.districtName ? result.districtName : DISTRICT_UNRESOLVED);
+      const result: DistrictResolveResponse = await response.json();
+      if (requestId !== districtRequestRef.current) return;
+
+      if (
+        !response.ok ||
+        !result.districtId ||
+        !result.districtName
+      ) {
+        setDistrictName(DISTRICT_UNRESOLVED);
+        setLocationError(result.error ?? "We could not verify this Council District. Choose the location again.");
+        return;
+      }
+
+      setSelectedDistrictId(result.districtId);
+      setDistrictName(result.districtName);
     } catch (error: unknown) {
-      console.error("District resolution failed:", getErrorMessage(error));
-      setDistrictName(DISTRICT_UNRESOLVED);
+      if (requestId === districtRequestRef.current) {
+        console.error("District resolution failed:", getErrorMessage(error));
+        setDistrictName(DISTRICT_UNRESOLVED);
+        setLocationError("We could not verify this Council District. Choose the location again.");
+      }
     }
   }, []);
 
   const resetForm = useCallback(() => {
     geosearchRequestRef.current += 1;
+    districtRequestRef.current += 1;
     setForm(defaultForm);
     setCaptchaToken("");
     setAddressInput("");
     setSuggestions([]);
     setSelectedLocation(null);
     setDistrictName(null);
+    setSelectedDistrictId(null);
     setLocationError("");
     setFormError("");
     setLocating(false);
@@ -107,6 +135,7 @@ export default function HomePage() {
     setSuggestions([]);
     setSelectedLocation(null);
     setDistrictName(null);
+    setSelectedDistrictId(null);
     setLocationError("");
     setForm((previous) => ({ ...previous, zip_code: "" }));
 
@@ -164,6 +193,7 @@ export default function HomePage() {
     setAddressInput(suggestion.display_name);
     setSuggestions([]);
     setLocationError("");
+    setSelectedDistrictId(null);
 
     if (
       typeof suggestion.lat !== "number" ||
@@ -192,6 +222,7 @@ export default function HomePage() {
     setLocationError("");
     setDistrictName(null);
     setSelectedLocation(null);
+    setSelectedDistrictId(null);
     setSuggestions([]);
 
     navigator.geolocation.getCurrentPosition(
@@ -231,7 +262,12 @@ export default function HomePage() {
       setFormError("Select a valid NYC address or use your location.");
       return;
     }
-    if (!districtName || districtName === DISTRICT_UNRESOLVED || districtName === DISTRICT_PENDING) {
+    if (
+      !selectedDistrictId ||
+      !districtName ||
+      districtName === DISTRICT_UNRESOLVED ||
+      districtName === DISTRICT_PENDING
+    ) {
       setFormError("Wait for your Council District to be verified before submitting.");
       return;
     }
@@ -251,6 +287,7 @@ export default function HomePage() {
           reporterEmail,
           lat: selectedLocation[0],
           lng: selectedLocation[1],
+          districtId: selectedDistrictId,
           photoPath: form.photoPath || null,
           captchaToken,
         }),

@@ -95,8 +95,13 @@ test("guest reports verify and track status through hashed bearer tokens", () =>
   assert.match(migration, /create or replace function public\.report_workflow_ready/);
   assert.match(migration, /district\.pilot_active/);
   assert.match(migration, /profile\.role = 'representative'/);
-  assert.match(read("app/api/reports/route.ts"), /\.select\("id, name, jurisdiction, pilot_active"\)/);
+  const reportApi = read("app/api/reports/route.ts");
+  assert.match(reportApi, /\.select\("id, name, jurisdiction"\)/);
+  assert.match(reportApi, /districtId\?: unknown/);
+  assert.match(reportApi, /districtId !== submittedDistrictId/);
+  assert.match(reportApi, /\.select\("pilot_active"\)/);
   assert.match(read("app/api/reports/route.ts"), /Report submissions are not available in this district yet/);
+  assert.match(read("app/page.tsx"), /districtId: selectedDistrictId/);
 
   const verifyApi = read("app/api/reports/verify/route.ts");
   assert.match(verifyApi, /createHash\("sha256"\)/);
