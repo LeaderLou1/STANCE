@@ -1,40 +1,18 @@
 # STANCE
 
-STANCE lets a New York City resident report a local problem in seconds, sends it to the officials who can act on it, and shows the resident when someone takes ownership.
+STANCE turns local civic complaints into structured reports for a controlled New York City pilot.
 
-## MVP scope (pilot)
+## Current report workflow
 
-One district and one issue type.
+1. A resident submits a report with a location, contact email, and optional photo.
+2. The report is stored in Supabase `public.reports`; photos are stored in the private `report-media` bucket.
+3. The resident verifies their email, reviews the status page, and explicitly approves the report.
+4. Only approved reports in active pilot districts appear in the assigned representative's `/pilot` dashboard.
+5. Pilot partners can move reports from `Submitted` to `In Progress` to `Resolved`. These updates appear on the resident's status page.
 
-1. A resident submits a report with a photo, a map pin, and an optional note. The category is suggested. No account is needed to submit.
-2. The report is routed to the council member and community board for that address, using a hand-verified contact table (planned).
-3. The resident sees a preview of exactly what will be sent and approves it. Nothing is sent without their approval (planned).
-4. Each recipient gets an email with a secure, expiring link and three actions: "I've got it," "Assigned to...," and "Fixed." No login is required (planned).
-5. The resident's status page updates from those responses and asks whether the issue was actually fixed (planned).
+STANCE does not email reports to government officials. The email provider is used only for resident verification. Delivery emails, official response links, and broader official routing are not implemented.
 
-STANCE does not submit reports to 311.
-
-## Current Status
-
-**Stance v0.x - pilot development**
-
-The production build passes locally. NYC district/representative data and Supabase authorization must be verified in the target project; a local build does not prove that the database migrations or RPCs work.
-
-The MVP loop above is in progress. The existing district lookup, council member data, media upload, and progress tracker component are reused. The routing, delivery, and response tables, the send route, and the response-link pages are not built yet.
-
-## Not in the MVP
-
-Parked until the core loop is proven. These are not part of the pilot and may be hidden or unlinked:
-
-- Representative CRM, SLA analytics, and predictive hotspots
-- Representative and admin portals
-- Public scorecards for officials
-- The `/bid` workspace (an early prototype for Business Improvement Districts)
-- Agency contacts beyond council members and community boards
-- Group voting and duplicate merging
-- Languages beyond English (text should be written so it can be translated later)
-
-## Local Setup
+## Local setup
 
 ```bash
 npm install
@@ -42,47 +20,47 @@ cp .env.example .env.local
 npm run dev
 ```
 
+Configure the variables listed in `.env.example`. `SUPABASE_SERVICE_ROLE_KEY`, `RATE_LIMIT_HMAC_SECRET`, Turnstile's secret key, and the Resend API key must remain server-side. `APP_URL` must be the exact HTTPS origin used by the deployment (HTTP is allowed only for localhost).
+
 ## Supabase setup
 
-Set `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`, and `SUPABASE_SERVICE_ROLE_KEY` in `.env.local`. The service-role key must never be exposed to browser code.
+Apply migrations in filename order to a staging project first. The report workflow migration is `supabase/migrations/20261208000100_report_workflow.sql`; it creates the report, upload, and status-event tables, private photo bucket, rate-limit and workflow RPCs, and representative pilot controls. Do not treat a successful local build or `/api/health` response as proof that a production migration has been applied.
 
-Run migrations in filename order. Existing projects should also apply `supabase/migrations/20261114000100_fix_production_contracts.sql` after the earlier migrations.
-
-The MVP will add a migration for three tables: reports, deliveries, and responses, with row-level security so residents see only their own reports (planned).
-
-After migrations succeed, seed NYC boundaries and representatives:
+Seed and verify the NYC districts and representatives:
 
 ```bash
 npm run seed:districts
 npm run seed:representatives
 ```
 
-Seeding requires official source data and an admin-managed Supabase project. Verify the resulting 51 district/representative records before enabling a pilot.
+Before accepting reports, an administrator must activate the intended district(s) with `districts.pilot_active` and assign at least one authenticated profile the `representative` role and matching `profiles.district_id`. The submission API rejects reports outside active districts or districts without an assigned representative. The health endpoint reports the report workflow as unavailable until its schema, RPCs, private bucket, environment configuration, and pilot assignment are ready.
 
-## Email setup (planned)
+For a controlled setup, run the following in the Supabase SQL Editor after replacing the district name and authenticated user's UUID:
 
-Sending email requires a provider, a verified sending domain, and server-side secrets. Proposed variable names, to be confirmed when the send route is built:
+```sql
+update public.districts
+   set pilot_active = true
+ where jurisdiction = 'New York City'
+   and name = 'Council District 1';
 
+update public.profiles
+   set role = 'representative',
+       district_id = (
+         select id
+           from public.districts
+          where jurisdiction = 'New York City'
+            and name = 'Council District 1'
+       )
+ where id = 'AUTH_USER_UUID';
 ```
-EMAIL_PROVIDER_API_KEY=
-EMAIL_FROM=
-RESPONSE_TOKEN_SECRET=
-```
 
-These stay server-side only. Response tokens are random, expiring, and stored hashed.
+Test email verification, private photo upload, resident approval, representative authorization, status transitions, and cleanup in staging before production deployment. Pilot dashboard access is enforced server-side and limited to an assigned representative's active district or an admin.
 
-## Safeguards (planned)
+## Privacy and pilot launch
 
-- Rate limit and captcha on guest reports
-- A daily cap on messages per recipient
-- Expiring, single-purpose response tokens
-- Resident approval before any message is sent, with a preview of what the recipient will see
+The report stores the resident's email and precise location. Before broadening the pilot, publish an approved privacy notice that specifies data use, retention, deletion requests, and a real contact method. Do not infer or invent those commitments from this codebase.
 
-## Security notes
-
-- Do not commit `e2e/.auth/` or `supabase/.temp/`. Both should be listed in `.gitignore`.
-- If a session token or key was ever committed, revoke it and rotate keys before sharing the repository.
-- Never expose `SUPABASE_SERVICE_ROLE_KEY` to browser code.
+Review [the controlled pilot plan](docs/PILOT_PLAN.md) before enabling a district.
 
 ## Validation
 
@@ -93,11 +71,4 @@ npm test
 npm run build -- --webpack
 ```
 
-The build is not a substitute for testing the migrations and RLS policies in a staging Supabase project.
-
-## Pilot success measures
-
-- Seconds from opening the report form to submitting
-- Share of sent reports that receive any official response
-- Median hours to first response
-- Share of residents who report again within 30 days
+Database migrations, grants, storage rules, and RPC behavior still need validation against a staging Supabase project.

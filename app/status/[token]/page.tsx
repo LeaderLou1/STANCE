@@ -1,5 +1,10 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { CivicProgressTracker } from "@/src/components/CivicProgressTracker";
+
+export const metadata: Metadata = {
+  robots: { index: false, follow: false },
+};
 
 interface StatusPageProps {
   params: Promise<{ token: string }>;

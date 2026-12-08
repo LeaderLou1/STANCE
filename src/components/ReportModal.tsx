@@ -1,12 +1,13 @@
 "use client";
 
 import React, { useEffect, useRef } from "react";
-import { X, MapPin, Loader2, Image as ImageIcon } from "lucide-react";
+import { X, MapPin, Loader2 } from "lucide-react";
 
 import type {
   AddressSuggestion,
   ReportForm,
 } from "@/src/types";
+import { MediaUploader } from "@/src/components/MediaUploader";
 
 const SANS = '"Helvetica Neue", "Arial Nova", Arial, sans-serif';
 const SERIF = 'Georgia, "Iowan Old Style", "Palatino Linotype", serif';
@@ -27,6 +28,25 @@ interface ReportModalProps {
   onSelectSuggestion: (suggestion: AddressSuggestion) => void;
   onClose: () => void;
   onSubmit: () => void;
+  captchaToken: string;
+  onCaptchaTokenChange: (token: string) => void;
+}
+
+declare global {
+  interface Window {
+    turnstile?: {
+      render: (
+        container: HTMLElement,
+        options: {
+          sitekey: string;
+          callback: (token: string) => void;
+          "expired-callback": () => void;
+          "error-callback": () => void;
+        }
+      ) => string;
+      reset: (widgetId?: string) => void;
+    };
+  }
 }
 
 export function ReportModal({
@@ -45,14 +65,75 @@ export function ReportModal({
   onSelectSuggestion,
   onClose,
   onSubmit,
+  captchaToken,
+  onCaptchaTokenChange,
 }: ReportModalProps) {
   const modalRef = useRef<HTMLDivElement>(null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
   const onCloseRef = useRef(onClose);
+  const turnstileContainerRef = useRef<HTMLDivElement>(null);
+  const turnstileWidgetIdRef = useRef<string | null>(null);
 
   useEffect(() => {
     onCloseRef.current = onClose;
   }, [onClose]);
+
+  useEffect(() => {
+    if (
+      captchaToken === "" &&
+      turnstileWidgetIdRef.current &&
+      window.turnstile
+    ) {
+      window.turnstile.reset(turnstileWidgetIdRef.current);
+    }
+  }, [captchaToken]);
+
+  useEffect(() => {
+    const siteKey = process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY;
+    if (!siteKey || !turnstileContainerRef.current) return;
+
+    const renderWidget = () => {
+      if (!window.turnstile || !turnstileContainerRef.current) return;
+
+      turnstileContainerRef.current.replaceChildren();
+      turnstileWidgetIdRef.current = window.turnstile.render(
+        turnstileContainerRef.current,
+        {
+          sitekey: siteKey,
+          callback: onCaptchaTokenChange,
+          "expired-callback": () => onCaptchaTokenChange(""),
+          "error-callback": () => onCaptchaTokenChange(""),
+        }
+      );
+    };
+
+    if (window.turnstile) {
+      renderWidget();
+      return;
+    }
+
+    const existingScript = document.querySelector<HTMLScriptElement>(
+      'script[src^="https://challenges.cloudflare.com/turnstile/v0/api.js"]'
+    );
+
+    if (existingScript) {
+      existingScript.addEventListener("load", renderWidget, { once: true });
+      return () => {
+        existingScript.removeEventListener("load", renderWidget);
+      };
+    }
+
+    const script = document.createElement("script");
+    script.src = "https://challenges.cloudflare.com/turnstile/v0/api.js";
+    script.async = true;
+    script.defer = true;
+    script.addEventListener("load", renderWidget, { once: true });
+    document.head.appendChild(script);
+
+    return () => {
+      script.removeEventListener("load", renderWidget);
+    };
+  }, [onCaptchaTokenChange]);
 
   useEffect(() => {
     const previousOverflow = document.body.style.overflow;
@@ -109,6 +190,7 @@ export function ReportModal({
   const canSubmit =
     !submitting &&
     !locating &&
+    Boolean(captchaToken) &&
     validEmail &&
     form.title.trim().length >= 5 &&
     form.title.trim().length <= 120 &&
@@ -199,7 +281,8 @@ export function ReportModal({
             />
 
             <p className="mt-2 text-xs leading-5 text-[#4d5a52]">
-              We use your email to verify your report and provide updates.
+              We use your email to verify your report. It is not shown to
+              representatives or other residents.
             </p>
           </div>
 
@@ -263,59 +346,27 @@ export function ReportModal({
             </p>
           </div>
 
-          {/* Attach Photo Field */}
           <div>
-            <label
-              htmlFor="report-image"
+            <p
               className="mb-2 block text-sm font-bold text-[#1b1f1d]"
               style={{ fontFamily: SANS }}
             >
               Attach Photo <span className="text-xs font-normal text-[#4d5a52]">(Optional)</span>
-            </label>
+            </p>
 
-            <div className="flex items-center gap-3">
-              <label 
-                htmlFor="report-image"
-                className="flex min-h-12 flex-1 cursor-pointer items-center gap-2 rounded-lg border border-dashed border-[#1b1f1d]/30 bg-white px-4 py-3 text-sm text-[#1b1f1d]/70 transition hover:border-[#0d5c3f] hover:bg-[#0d5c3f]/5"
-              >
-                <ImageIcon className="h-5 w-5 text-[#0d5c3f]" />
-                <span className="truncate">
-                  {form.imageFile ? form.imageFile.name : "Choose an image file..."}
-                </span>
-              </label>
-
-              <input 
-                id="report-image"
-                type="file" 
-                accept="image/*"
-                onChange={(event) => {
-                  const file = event.target.files?.[0] || null;
-                  setForm((previous) => ({
-                    ...previous,
-                    imageFile: file,
-                  }));
-                }}
-                className="hidden"
-              />
-
-              {form.imageFile && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    setForm((previous) => ({
-                      ...previous,
-                      imageFile: null,
-                    }))
-                  }
-                  className="text-xs font-bold text-red-700 hover:underline"
-                >
-                  Remove
-                </button>
-              )}
-            </div>
+            <MediaUploader
+              captchaToken={captchaToken}
+              onCaptchaTokenConsumed={() => onCaptchaTokenChange("")}
+              onUploadComplete={(path) =>
+                setForm((previous) => ({
+                  ...previous,
+                  photoPath: path,
+                }))
+              }
+            />
 
             <p className="mt-2 text-xs leading-5 text-[#4d5a52]">
-              Upload a clear photo to help local district teams locate and assess the issue faster.
+              Photos are stored privately and shown only to the assigned pilot partner after you approve your report.
             </p>
           </div>
 
@@ -453,13 +504,39 @@ export function ReportModal({
             </div>
           )}
 
+          {process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY ? (
+            <div className="rounded-lg border border-[#1b1f1d]/15 bg-white p-4">
+              <p
+                className="mb-3 text-sm font-bold text-[#1b1f1d]"
+                style={{ fontFamily: SANS }}
+              >
+                Security check
+              </p>
+              <div
+                ref={turnstileContainerRef}
+                aria-label="Complete the security check"
+              />
+              {!captchaToken && (
+                <p className="mt-2 text-xs text-[#5d695f]">
+                  Complete the security check to submit.
+                </p>
+              )}
+            </div>
+          ) : (
+            <p role="alert" className="text-sm font-bold text-red-700">
+              Report submission is temporarily unavailable.
+            </p>
+          )}
+
           <div className="rounded-lg border border-[#1b1f1d]/15 bg-white p-4">
             <p className="text-sm font-bold text-[#1b1f1d]" style={{ fontFamily: SANS }}>
-              Your report is ready for submission.
+              Review, verify, then decide whether to submit.
             </p>
 
             <p className="mt-1 text-sm leading-6 text-[#4d5a52]">
-              After submission, your report remains pending review and verification.
+              We&apos;ll email you a verification link. After verifying, you can
+              approve delivery to an assigned representative in an active pilot
+              district. Nothing is sent to an official before you approve it.
             </p>
           </div>
         </div>
@@ -493,7 +570,7 @@ export function ReportModal({
               ? "Submitting..."
               : isEditing
                 ? "Save changes"
-                : "Submit report for review"}
+                : "Save and verify email"}
           </button>
         </div>
       </div>

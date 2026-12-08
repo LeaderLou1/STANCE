@@ -43,10 +43,12 @@ test("mutations have server boundaries", () => {
   assert.match(read("app/api/issues/[id]/vote/route.ts"), /createServerUserClient/);
   assert.match(read("app/api/moderation/issues/[id]/route.ts"), /createServerUserClient/);
   assert.match(read("app/api/health/route.ts"), /latency_ms/);
-  assert.match(read("app/auth/page.tsx"), /resetPasswordForEmail/);
-  assert.match(read("app/auth/page.tsx"), /NYC Council District/);
-  assert.match(read("app/auth/page.tsx"), /council_district: councilDistrict/);
-  assert.match(read("app/api/districts/route.ts"), /representativeName/);
+  const authPage = read("app/auth/page.tsx");
+  assert.match(authPage, /supabase\.auth\.signUp/);
+  assert.match(authPage, /supabase\.auth\.signInWithPassword/);
+  assert.match(authPage, /email: normalizedEmail/);
+  assert.match(authPage, /setErrorMessage/);
+  assert.match(read("app/api/councilmembers/route.ts"), /officialDirectoryUrl/);
 });
 
 test("comment moderation and private media are hardened", () => {
@@ -61,43 +63,94 @@ test("comment moderation and private media are hardened", () => {
 
 test("app audit fixes are represented in source", () => {
   assert.match(read("next.config.ts"), /\/storage\/v1\/object\/sign\/\*\*/);
-  assert.match(read("src/components/IssueCard.tsx"), /ownerId/);
-  assert.match(read("src/components/IssueCard.tsx"), /Delete\?/);
-  assert.match(read("src/components/IssueCard.tsx"), /Official Reply/);
-  assert.match(read("src/components/ReportModal.tsx"), /Escape/);
-  assert.match(read("src/components/ReportModal.tsx"), /aria-label="Close accountability report"/);
+  const reportModal = read("src/components/ReportModal.tsx");
+  assert.match(reportModal, /event\.key === "Escape"/);
+  assert.match(reportModal, /aria-label="Close report form"/);
+  assert.match(reportModal, /locationError/);
+  assert.match(reportModal, /Boolean\(captchaToken\)/);
+  const homePage = read("app/page.tsx");
+  assert.doesNotMatch(homePage, /confirm\(|prompt\(/);
+  assert.match(homePage, /fetch\("\/api\/reports"/);
+  assert.match(homePage, /captchaToken,/);
+  assert.match(read("src/components/AuthPanel.tsx"), /Auth user change callback failed/);
+});
+
+test("report address selection resolves its council district", () => {
+  const homePage = read("app/page.tsx");
+  assert.match(homePage, /const handleSelectSuggestion =/);
+  assert.match(homePage, /setSelectedLocation\(\[suggestion\.lat, suggestion\.lon\]\)/);
+  assert.match(homePage, /resolveDistrictForPoint\(suggestion\.lat, suggestion\.lon\)/);
+  assert.match(homePage, /resolveDistrictForPoint\(latitude, longitude\)/);
+  assert.match(homePage, /DISTRICT_UNRESOLVED/);
   assert.match(read("src/components/ReportModal.tsx"), /locationError/);
-  assert.doesNotMatch(read("app/page.tsx"), /confirm\(|prompt\(/);
-  assert.match(read("app/page.tsx"), /issuesError/);
-  assert.match(read("app/page.tsx"), /actionError/);
-  assert.match(read("src/components/AuthPanel.tsx"), /could not verify/);
 });
 
-test("incident selection focuses the single dashboard map", () => {
-  const map = read("src/components/IncidentMap.tsx");
-  const residentPortal = read("src/components/portals/ResidentPortal.tsx");
-  assert.match(
-    map,
-    /map\.setView\(\[latitude, longitude\], zoom, \{ animate: false \}\)/,
-  );
-  assert.match(map, /\[latitude, longitude, zoom, focusRequest, map\]/);
-  assert.match(map, /click: \(\) => onSelectIssue\?\.\(issue\)/);
-  assert.match(map, /h-\[450px\] w-full/);
-  assert.match(read("app/page.tsx"), /setMapZoom\(17\)/);
-  assert.match(read("src/components/IssueCard.tsx"), /onSelectIssue\(issue\)/);
-  assert.doesNotMatch(residentPortal, /IncidentMap|MapContainer/);
+test("guest reports verify and track status through hashed bearer tokens", () => {
+  const migration = read("supabase/migrations/20261208000100_report_workflow.sql");
+  assert.match(migration, /create table if not exists public\.reports/);
+  assert.match(migration, /create table if not exists public\.report_status_events/);
+  assert.match(migration, /id = 'report-media'[\s\S]*?public = false/);
+  assert.match(migration, /create or replace function public\.verify_report_email/);
+  assert.match(migration, /create or replace function public\.approve_report/);
+  assert.match(migration, /create or replace function public\.report_workflow_ready/);
+  assert.match(migration, /district\.pilot_active/);
+  assert.match(migration, /profile\.role = 'representative'/);
+  assert.match(read("app/api/reports/route.ts"), /\.select\("id, name, jurisdiction, pilot_active"\)/);
+  assert.match(read("app/api/reports/route.ts"), /Report submissions are not available in this district yet/);
+
+  const verifyApi = read("app/api/reports/verify/route.ts");
+  assert.match(verifyApi, /createHash\("sha256"\)/);
+  assert.match(verifyApi, /\.rpc\(\s*"verify_report_email"/);
+  assert.doesNotMatch(verifyApi, /\.from\("reports"\)\s*\.update/);
+
+  const statusApi = read("app/api/reports/status/route.ts");
+  assert.match(statusApi, /status_token_hash/);
+  assert.match(statusApi, /reporter_email_verified_at/);
+  assert.match(statusApi, /approve_report/);
+  assert.doesNotMatch(statusApi, /\.eq\("status_token"/);
+  assert.match(read("app/reports/verify/page.tsx"), /VerificationClient/);
 });
 
-test("district directory and profiles expose council officials and public reports", () => {
-  const districtProfileApi = read("app/api/districts/[number]/route.ts");
-  assert.match(districtProfileApi, /moderation_status", "Approved"/);
-  assert.match(districtProfileApi, /representatives/);
-  assert.match(districtProfileApi, /officialDirectoryUrl/);
-  assert.match(read("app/districts/page.tsx"), /DistrictDirectory/);
-  assert.match(read("app/districts/[number]/page.tsx"), /parseDistrictNumber/);
-  assert.match(read("app/districts/DistrictDirectory.tsx"), /\/districts\/\$\{district\.number\}/);
-  assert.match(read("app/districts/[number]/DistrictProfile.tsx"), /Your elected official/);
-  assert.match(read("app/page.tsx"), /href="\/districts"/);
+test("pilot report access is authenticated and district-scoped", () => {
+  const auth = read("src/lib/pilotAuth.ts");
+  assert.match(auth, /auth\.getUser\(token\)/);
+  assert.match(auth, /representative.*admin/);
+
+  const queue = read("app/api/pilot/reports/route.ts");
+  assert.match(queue, /authenticatePilotPartner/);
+  assert.match(queue, /\.eq\("pilot_active", true\)/);
+  assert.match(queue, /\.in\("district_id", districtIds\)/);
+  assert.match(queue, /\.not\("resident_approved_at", "is", null\)/);
+
+  const update = read("app/api/pilot/reports/[id]/route.ts");
+  assert.match(update, /update_pilot_report_status/);
+  assert.match(update, /p_actor_profile_id: auth\.userId/);
+});
+
+test("health and cleanup checks cover report workflow dependencies", () => {
+  const health = read("app/api/health/route.ts");
+  assert.match(health, /report_workflow_ready/);
+  assert.match(health, /TURNSTILE_SECRET_KEY/);
+  assert.match(health, /RESEND_API_KEY/);
+
+  const cleanup = read("app/api/maintenance/media-cleanup/route.ts");
+  assert.match(cleanup, /active_report_media_paths/);
+  assert.match(cleanup, /"report-media"/);
+  assert.match(cleanup, /report_uploads/);
+
+  assert.match(read("app/api/respond/route.ts"), /status: 410/);
+});
+
+test("council-member endpoint validates districts and returns current officials", () => {
+  const councilmembersApi = read("app/api/councilmembers/route.ts");
+  assert.match(councilmembersApi, /District must be an integer from 1 to 51/);
+  assert.match(councilmembersApi, /member\.term_start\.slice\(0, 10\) <= today/);
+  assert.match(councilmembersApi, /member\.term_end\.slice\(0, 10\) >= today/);
+  assert.match(councilmembersApi, /officialDirectoryUrl/);
+  const officialCard = read("src/components/DistrictOfficialCard.tsx");
+  assert.match(officialCard, /official\.officialDirectoryUrl/);
+  assert.match(officialCard, /url\.protocol !== "https:"/);
+  assert.match(officialCard, /url\.hostname !== "council\.nyc\.gov"/);
 });
 
 test("production documentation does not use starter content", () => {

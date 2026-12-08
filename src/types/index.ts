@@ -21,8 +21,7 @@ export interface ReportForm {
   zip_code: string;
   district_id?: string | null;
   urgency: IssueUrgency;
-  media_url: string;
-  imageFile?: File | null; // <--- Added to support local image file selection
+  photoPath: string;
 }
 
 export interface AddressSuggestion {

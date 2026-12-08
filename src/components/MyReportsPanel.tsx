@@ -1,7 +1,6 @@
 "use client";
 
 import React from "react";
-import { CivicProgressTracker } from "./CivicProgressTracker";
 
 type ReportRow = {
   id: string;
@@ -9,7 +8,6 @@ type ReportRow = {
   status: string;
   created_at: string;
   reporter_id?: string | null;
-  status_token: string;
   resolution_notes?: string | null;
 };
 
@@ -28,7 +26,7 @@ export function MyReportsPanel({
       {!userId ? (
         <p className="text-xs text-neutral-500">Sign in to track the reports you submit.</p>
       ) : mine.length === 0 ? (
-        <p className="text-xs text-neutral-500">Reports you submit will appear here with live official status tracking.</p>
+        <p className="text-xs text-neutral-500">Reports you submit will appear here.</p>
       ) : (
         <div className="space-y-4">
           {mine.map((r) => (
@@ -40,8 +38,7 @@ export function MyReportsPanel({
                 </p>
               </div>
 
-              {/* Passes the live secure status token into CivicProgressTracker */}
-              <CivicProgressTracker statusToken={r.status_token} />
+              <p className="text-xs text-neutral-600">Status: {r.status}</p>
 
               {r.resolution_notes && (
                 <p className="rounded-lg bg-emerald-50 px-3 py-2 text-xs text-emerald-900">

@@ -9,14 +9,17 @@ import {
   X,
   CheckCircle2,
 } from "lucide-react";
+import { supabase } from "@/src/lib/supabase";
 
 interface MediaUploaderProps {
   onUploadComplete: (url: string) => void;
+  captchaToken?: string;
+  onCaptchaTokenConsumed?: () => void;
 }
 
 interface UploadResponse {
   path?: string;
-  url?: string;
+  token?: string;
   error?: string;
 }
 
@@ -30,6 +33,8 @@ const ACCEPTED_TYPES = [
 
 export function MediaUploader({
   onUploadComplete,
+  captchaToken,
+  onCaptchaTokenConsumed,
 }: MediaUploaderProps) {
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -37,6 +42,7 @@ export function MediaUploader({
   const [error, setError] = useState("");
   const [preview, setPreview] = useState<string | null>(null);
   const [fileName, setFileName] = useState("");
+  const reportUploadEnabled = typeof onCaptchaTokenConsumed === "function";
 
   useEffect(() => {
     if (!preview) return;
@@ -55,6 +61,12 @@ export function MediaUploader({
 
     setError("");
 
+    if (!reportUploadEnabled) {
+      setError("Photo uploads are not available for discussion comments.");
+      event.target.value = "";
+      return;
+    }
+
     if (!ACCEPTED_TYPES.includes(file.type)) {
       setError("Choose a JPG, PNG, or WebP image.");
       event.target.value = "";
@@ -67,15 +79,24 @@ export function MediaUploader({
       return;
     }
 
+    if (!captchaToken) {
+      setError("Complete the security check before adding a photo.");
+      event.target.value = "";
+      return;
+    }
+
     setUploading(true);
+    let verificationAttempted = false;
 
     try {
-      const formData = new FormData();
-      formData.append("file", file);
-
+      verificationAttempted = true;
       const response = await fetch("/api/reports/media", {
         method: "POST",
-        body: formData,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          captchaToken,
+          contentType: file.type,
+        }),
         cache: "no-store",
       });
 
@@ -97,15 +118,26 @@ export function MediaUploader({
         );
       }
 
-      const uploadedPath = result.url || result.path;
-
       if (
-        typeof uploadedPath !== "string" ||
-        !uploadedPath.trim()
+        typeof result.path !== "string" ||
+        !result.path.trim() ||
+        typeof result.token !== "string" ||
+        !result.token.trim()
       ) {
         throw new Error(
-          "The server did not return an uploaded image path."
+          "The server did not return a signed upload."
         );
+      }
+
+      const { error: uploadError } = await supabase.storage
+        .from("report-media")
+        .uploadToSignedUrl(result.path, result.token, file, {
+          contentType: file.type,
+          upsert: false,
+        });
+
+      if (uploadError) {
+        throw new Error(uploadError.message);
       }
 
       const previewUrl = URL.createObjectURL(file);
@@ -113,7 +145,7 @@ export function MediaUploader({
       setPreview(previewUrl);
       setFileName(file.name);
 
-      onUploadComplete(uploadedPath);
+      onUploadComplete(result.path);
     } catch (uploadError) {
       const message =
         uploadError instanceof Error
@@ -123,6 +155,10 @@ export function MediaUploader({
       setError(message);
       console.error("Media upload failed:", message);
     } finally {
+      if (verificationAttempted) {
+        onCaptchaTokenConsumed?.();
+      }
+
       setUploading(false);
 
       if (inputRef.current) {
@@ -207,40 +243,45 @@ export function MediaUploader({
           </div>
         </div>
       ) : (
-        <button
-          type="button"
-          onClick={() => inputRef.current?.click()}
-          disabled={uploading}
-          className="flex min-h-32 w-full flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed border-[#cbd5cc] bg-[#f8f9f5] px-4 py-5 text-center transition hover:border-[#47745b] hover:bg-[#f0f5ef] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#245b43] disabled:cursor-not-allowed disabled:opacity-60"
-        >
-          {uploading ? (
-            <>
-              <Loader2
-                aria-hidden="true"
-                className="h-7 w-7 animate-spin text-[#47745b]"
-              />
-              <span className="text-sm font-semibold text-[#365444]">
-                Uploading image...
-              </span>
-              <span className="text-xs text-[#647168]">
-                Please wait
-              </span>
-            </>
-          ) : (
-            <>
-              <ImagePlus
-                aria-hidden="true"
-                className="h-7 w-7 text-[#47745b]"
-              />
-              <span className="text-sm font-bold text-[#365444]">
-                Add a photo
-              </span>
-              <span className="text-xs leading-5 text-[#647168]">
-                JPG, PNG, or WebP · Maximum 10 MB
-              </span>
-            </>
+        <>
+          <button
+            type="button"
+            onClick={() => inputRef.current?.click()}
+            disabled={uploading || !reportUploadEnabled}
+            className="flex min-h-32 w-full flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed border-[#cbd5cc] bg-[#f8f9f5] px-4 py-5 text-center transition hover:border-[#47745b] hover:bg-[#f0f5ef] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#245b43] disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            {uploading ? (
+              <>
+                <Loader2
+                  aria-hidden="true"
+                  className="h-7 w-7 animate-spin text-[#47745b]"
+                />
+                <span className="text-sm font-semibold text-[#365444]">
+                  Uploading image...
+                </span>
+                <span className="text-xs text-[#647168]">Please wait</span>
+              </>
+            ) : (
+              <>
+                <ImagePlus
+                  aria-hidden="true"
+                  className="h-7 w-7 text-[#47745b]"
+                />
+                <span className="text-sm font-bold text-[#365444]">
+                  Add a photo
+                </span>
+                <span className="text-xs leading-5 text-[#647168]">
+                  JPG, PNG, or WebP · Maximum 10 MB
+                </span>
+              </>
+            )}
+          </button>
+          {!reportUploadEnabled && (
+            <p className="text-xs text-neutral-500">
+              Photo uploads are available in the report form only.
+            </p>
           )}
-        </button>
+        </>
       )}
 
       {error && (

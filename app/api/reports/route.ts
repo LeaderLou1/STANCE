@@ -1,7 +1,13 @@
 
 import { NextResponse } from "next/server";
-import { createHash, createHmac, randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { createServerAdminClient } from "@/src/lib/serverSupabase";
+import {
+  consumeRateLimit,
+  getAppUrl,
+  getClientIp,
+  verifyTurnstile,
+} from "@/src/lib/reportSecurity";
 
 export const runtime = "nodejs";
 
@@ -9,7 +15,6 @@ const MAX_BODY_BYTES = 16 * 1024;
 const MAX_REQUESTS_PER_HOUR = 5;
 const MAX_EMAILS_PER_ADDRESS_PER_HOUR = 3;
 const EMAIL_VERIFICATION_MINUTES = 30;
-const EXTERNAL_TIMEOUT_MS = 8000;
 
 type AdminClient = ReturnType<typeof createServerAdminClient>;
 
@@ -20,13 +25,8 @@ interface ReportPayload {
   lat?: unknown;
   lng?: unknown;
   reporterEmail?: unknown;
-  photoUrl?: unknown;
+  photoPath?: unknown;
   captchaToken?: unknown;
-}
-
-interface TurnstileResponse {
-  success?: boolean;
-  hostname?: string;
 }
 
 type BodyReadResult =
@@ -166,103 +166,6 @@ async function readRequestBody(request: Request): Promise<BodyReadResult> {
   }
 }
 
-// x-real-ip and x-forwarded-for are only trustworthy behind a proxy that
-// sets them itself (for example Vercel). Elsewhere a caller can spoof them.
-function getClientIp(request: Request): string {
-  const realIp = request.headers.get("x-real-ip")?.trim();
-
-  if (realIp) return realIp;
-
-  const forwardedFor = request.headers.get("x-forwarded-for");
-
-  if (forwardedFor) return forwardedFor.split(",")[0].trim();
-
-  return "unknown";
-}
-
-function getAppUrl(): URL {
-  const configuredUrl = process.env.APP_URL;
-
-  if (!configuredUrl) {
-    throw new Error("APP_URL is not configured.");
-  }
-
-  const url = new URL(configuredUrl);
-
-  const extraHosts = (process.env.APP_URL_ALLOWED_HOSTS ?? "")
-    .split(",")
-    .map((host) => host.trim().toLowerCase())
-    .filter(Boolean);
-
-  const allowedHosts = new Set([
-    "localhost",
-    "127.0.0.1",
-    "thestanceapp.com",
-    "www.thestanceapp.com",
-    ...extraHosts,
-  ]);
-
-  if (!allowedHosts.has(url.hostname.toLowerCase())) {
-    throw new Error("APP_URL hostname is not allowed.");
-  }
-
-  const isLocal =
-    url.hostname === "localhost" || url.hostname === "127.0.0.1";
-
-  if (
-    url.protocol !== "https:" &&
-    !(url.protocol === "http:" && isLocal)
-  ) {
-    throw new Error("APP_URL must use HTTPS outside local development.");
-  }
-
-  return url;
-}
-
-async function verifyTurnstile(
-  token: string,
-  expectedHostname: string
-): Promise<boolean> {
-  const secret = process.env.TURNSTILE_SECRET_KEY;
-
-  if (!secret || !token) return false;
-
-  const formData = new URLSearchParams();
-  formData.set("secret", secret);
-  formData.set("response", token);
-
-  try {
-    const response = await fetch(
-      "https://challenges.cloudflare.com/turnstile/v0/siteverify",
-      {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/x-www-form-urlencoded",
-        },
-        body: formData.toString(),
-        cache: "no-store",
-        signal: AbortSignal.timeout(EXTERNAL_TIMEOUT_MS),
-      }
-    );
-
-    if (!response.ok) return false;
-
-    const result = (await response.json()) as TurnstileResponse;
-
-    return (
-      result.success === true &&
-      result.hostname?.toLowerCase() === expectedHostname.toLowerCase()
-    );
-  } catch (error) {
-    console.error(
-      "Turnstile verification failed:",
-      error instanceof Error ? error.message : error
-    );
-
-    return false;
-  }
-}
-
 function escapeHtml(value: string): string {
   const entities: Record<string, string> = {
     "&": "&amp;",
@@ -296,7 +199,7 @@ async function sendVerificationEmail(
         Authorization: `Bearer ${apiKey}`,
         "Content-Type": "application/json",
       },
-      signal: AbortSignal.timeout(EXTERNAL_TIMEOUT_MS),
+      signal: AbortSignal.timeout(8000),
       body: JSON.stringify({
         from,
         to: [email],
@@ -349,37 +252,6 @@ async function sendVerificationEmail(
 
     return false;
   }
-}
-
-type LimitResult = "allowed" | "limited" | "error";
-
-async function consumeRateLimit(
-  supabase: AdminClient,
-  hmacSecret: string,
-  scope: string,
-  subject: string,
-  maxRequests: number,
-  windowStart: Date
-): Promise<LimitResult> {
-  const rateKey = createHmac("sha256", hmacSecret)
-    .update(`${scope}:${subject}`)
-    .digest("hex");
-
-  const { data, error } = await supabase.rpc(
-    "check_report_rate_limit",
-    {
-      p_rate_key: rateKey,
-      p_window_start: windowStart.toISOString(),
-      p_max_requests: maxRequests,
-    }
-  );
-
-  if (error) {
-    console.error("Rate-limit check failed:", error.message);
-    return "error";
-  }
-
-  return data === true ? "allowed" : "limited";
 }
 
 async function deleteReport(
@@ -496,7 +368,10 @@ export async function POST(request: Request) {
       typeof body.reporterEmail !== "string" ||
       typeof body.lat !== "number" ||
       typeof body.lng !== "number" ||
-      typeof body.captchaToken !== "string"
+      typeof body.captchaToken !== "string" ||
+      (body.photoPath !== undefined &&
+        body.photoPath !== null &&
+        typeof body.photoPath !== "string")
     ) {
       return NextResponse.json(
         { error: "One or more required fields have invalid types." },
@@ -545,13 +420,17 @@ export async function POST(request: Request) {
       );
     }
 
+    const photoPath =
+      typeof body.photoPath === "string" && body.photoPath.trim()
+        ? body.photoPath.trim()
+        : null;
+
     if (
-      body.photoUrl !== undefined &&
-      body.photoUrl !== null &&
-      body.photoUrl !== ""
+      photoPath &&
+      !/^report-uploads\/[0-9a-f-]{36}\.(?:jpg|png|webp)$/i.test(photoPath)
     ) {
       return NextResponse.json(
-        { error: "Photo uploads are not enabled yet." },
+        { error: "Upload a valid report photo before submitting." },
         { status: 400 }
       );
     }
@@ -575,6 +454,54 @@ export async function POST(request: Request) {
         { error: "Security verification failed. Please try again." },
         { status: 403 }
       );
+    }
+
+    if (photoPath) {
+      const { data: upload, error: uploadError } = await supabase
+        .from("report_uploads")
+        .select("id")
+        .eq("storage_path", photoPath)
+        .is("report_id", null)
+        .gt("expires_at", new Date().toISOString())
+        .maybeSingle();
+
+      if (uploadError) {
+        console.error("Report upload verification failed:", uploadError.message);
+        return NextResponse.json(UNAVAILABLE, { status: 503 });
+      }
+
+      if (!upload) {
+        return NextResponse.json(
+          { error: "The image upload expired. Please attach it again." },
+          { status: 400 }
+        );
+      }
+
+      const fileName = photoPath.split("/").at(-1);
+      const { data: files, error: storageError } = await supabase.storage
+        .from("report-media")
+        .list("report-uploads", { search: fileName, limit: 5 });
+
+      if (storageError) {
+        console.error("Report image lookup failed:", storageError.message);
+        return NextResponse.json(UNAVAILABLE, { status: 503 });
+      }
+
+      const file = files?.find((entry) => entry.name === fileName);
+      if (
+        !file?.metadata ||
+        typeof file.metadata.size !== "number" ||
+        file.metadata.size < 1 ||
+        file.metadata.size > 10 * 1024 * 1024 ||
+        !["image/jpeg", "image/png", "image/webp"].includes(
+          file.metadata.mimetype ?? ""
+        )
+      ) {
+        return NextResponse.json(
+          { error: "The uploaded image is missing or is not a supported image." },
+          { status: 400 }
+        );
+      }
     }
 
     // Per-address limit, so the form cannot be used to flood one inbox.
@@ -635,7 +562,7 @@ export async function POST(request: Request) {
 
     const { data: district, error: districtError } = await supabase
       .from("districts")
-      .select("id, name, jurisdiction")
+      .select("id, name, jurisdiction, pilot_active")
       .eq("id", districtId)
       .eq("jurisdiction", "New York City")
       .single();
@@ -649,6 +576,35 @@ export async function POST(request: Request) {
       return NextResponse.json(
         { error: "Unable to verify the council district." },
         { status: 503 }
+      );
+    }
+
+    if (!district.pilot_active) {
+      return NextResponse.json(
+        { error: "Report submissions are not available in this district yet." },
+        { status: 422 },
+      );
+    }
+
+    const { count: assignedPartnerCount, error: partnerLookupError } =
+      await supabase
+        .from("profiles")
+        .select("id", { count: "exact", head: true })
+        .eq("district_id", district.id)
+        .eq("role", "representative");
+
+    if (partnerLookupError) {
+      console.error(
+        "Pilot partner lookup failed:",
+        partnerLookupError.message,
+      );
+      return NextResponse.json(UNAVAILABLE, { status: 503 });
+    }
+
+    if (!assignedPartnerCount) {
+      return NextResponse.json(
+        { error: "Report submissions are not available in this district yet." },
+        { status: 422 },
       );
     }
 
@@ -681,20 +637,16 @@ export async function POST(request: Request) {
         district_id: district.id,
         lat,
         lng,
-        photo_url: null,
         reporter_email: reporterEmail,
-        status: "Pending Review",
-        moderation_status: "Pending Review",
-        resident_approved_at: null,
-        approved_content: null,
+        status: "Pending Email Verification",
         status_token_hash: sha256(statusToken),
         email_verification_token_hash: sha256(verificationToken),
         email_verification_expires_at: verificationExpiresAt,
         reporter_email_verified_at: null,
+        resident_approved_at: null,
+        photo_path: photoPath,
       })
-      .select(
-        "id, status, moderation_status, district_number, created_at"
-      )
+      .select("id, status, district_number, created_at")
       .single();
 
     if (reportError || !report) {
@@ -708,8 +660,44 @@ export async function POST(request: Request) {
 
     createdReportId = report.id;
 
+    if (photoPath) {
+      const { data: claimedUpload, error: claimError } = await supabase
+        .from("report_uploads")
+        .update({ report_id: report.id })
+        .eq("storage_path", photoPath)
+        .is("report_id", null)
+        .gt("expires_at", new Date().toISOString())
+        .select("id")
+        .maybeSingle();
+
+      if (claimError || !claimedUpload) {
+        console.error(
+          "Claiming report photo failed:",
+          claimError?.message ?? "The upload was already claimed."
+        );
+        await deleteReport(supabase, createdReportId);
+        createdReportId = null;
+        return NextResponse.json(
+          { error: "The image upload expired. Please attach it again." },
+          { status: 409 }
+        );
+      }
+    }
+
+    const { error: eventError } = await supabase
+      .from("report_status_events")
+      .insert({
+        report_id: report.id,
+        status: report.status,
+      });
+
+    if (eventError) {
+      throw new Error(`Unable to record report creation: ${eventError.message}`);
+    }
+
     const verificationUrl = new URL("/reports/verify", appUrl.origin);
     verificationUrl.searchParams.set("token", verificationToken);
+    verificationUrl.searchParams.set("status", statusToken);
 
     const emailSent = await sendVerificationEmail(
       reporterEmail,
@@ -730,16 +718,11 @@ export async function POST(request: Request) {
       );
     }
 
-    // The raw status token is intentionally not returned or stored.
-    // Its status-page workflow will be implemented separately.
-    void statusToken;
-
     return NextResponse.json(
       {
         success: true,
         reportId: report.id,
         status: report.status,
-        moderationStatus: report.moderation_status,
         districtNumber: report.district_number,
         createdAt: report.created_at,
         message:

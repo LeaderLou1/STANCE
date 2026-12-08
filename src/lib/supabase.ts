@@ -25,48 +25,6 @@ export async function getIssues() {
   return data as (CivicIssue & { reporter: { full_name: string } })[];
 }
 
-/**
- * 2. UPVOTE AN ISSUE
- * Directly increments the upvote counter in the database
- */
-export async function upvoteIssue(issueId: string, currentUpvotes: number) {
-  const { data, error } = await supabase
-    .from("issues")
-    .update({ upvotes: currentUpvotes + 1 })
-    .eq("id", issueId)
-    .select()
-    .single();
-
-  if (error) throw error;
-  return data as CivicIssue;
-}
-
-/**
- * 3. UPDATE ISSUE STATUS (For Representatives / Admins)
- * Transitions an issue from 'Submitted' through to 'Resolved'
- */
-export async function updateIssueStatus(
-  issueId: string,
-  status: CivicIssue["status"],
-  notes?: string,
-  proofUrl?: string,
-) {
-  const { data, error } = await supabase
-    .from("issues")
-    .update({
-      status,
-      resolution_notes: notes || null,
-      resolution_proof_url: proofUrl || null,
-      updated_at: new Date().toISOString(),
-    })
-    .eq("id", issueId)
-    .select()
-    .single();
-
-  if (error) throw error;
-  return data as CivicIssue;
-}
-
 export async function fetchRecent311Data(zipCode: string) {
   const thirtyDaysAgo = new Date();
   thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);

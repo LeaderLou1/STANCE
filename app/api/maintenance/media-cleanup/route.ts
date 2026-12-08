@@ -24,59 +24,100 @@ export async function POST(request: Request) {
   try {
     const supabase = createServerAdminClient();
 
-    // 1. Fetch only active paths via database index
-    const { data: activeRows, error: dbError } = await supabase
+    const { data: issueRows, error: issueRowsError } = await supabase
       .from("active_media_paths")
       .select("storage_path");
 
-    if (dbError) throw dbError;
-    const activePaths = new Set(activeRows.map((r) => r.storage_path));
+    if (issueRowsError) throw issueRowsError;
 
-    const bucket = supabase.storage.from("issue-media");
-    const unreferenced: string[] = [];
+    const { data: reportRows, error: reportRowsError } = await supabase
+      .from("active_report_media_paths")
+      .select("storage_path");
 
-    const scanFolder = async (folder: string): Promise<void> => {
-      for (let offset = 0; ; offset += PAGE_SIZE) {
-        const { data: entries, error } = await bucket.list(folder, {
-          limit: PAGE_SIZE,
-          offset,
-          sortBy: { column: "created_at", order: "asc" },
-        });
-        if (error) throw error;
-        if (!entries?.length) break;
+    if (reportRowsError) throw reportRowsError;
 
-        for (const entry of entries) {
-          const path = folder ? `${folder}/${entry.name}` : entry.name;
-          const isFolder = entry.id === null && entry.metadata === null;
+    const activeByBucket = new Map<string, Set<string>>([
+      ["issue-media", new Set((issueRows ?? []).map((row) => row.storage_path))],
+      ["report-media", new Set((reportRows ?? []).map((row) => row.storage_path))],
+    ]);
 
-          if (isFolder) {
-            await scanFolder(path);
-            continue;
-          }
+    const cutoff = new Date(Date.now() - GRACE_PERIOD_MS).toISOString();
+    while (true) {
+      const { data: expiredUploads, error: expiredLookupError } =
+        await supabase
+          .from("report_uploads")
+          .select("id")
+          .is("report_id", null)
+          .lt("expires_at", cutoff)
+          .limit(PAGE_SIZE);
 
-          const createdAt = entry.created_at
-            ? Date.parse(entry.created_at)
-            : Number.NaN;
-          const isOld = Number.isFinite(createdAt)
-            && Date.now() - createdAt > GRACE_PERIOD_MS;
+      if (expiredLookupError) throw expiredLookupError;
+      if (!expiredUploads?.length) break;
 
-          if (isOld && !activePaths.has(path)) {
-            unreferenced.push(path);
-          }
-        }
-
-        if (entries.length < PAGE_SIZE) break;
-      }
-    };
-
-    await scanFolder("");
+      const { error: expiredDeleteError } = await supabase
+        .from("report_uploads")
+        .delete()
+        .in(
+          "id",
+          expiredUploads.map((upload) => upload.id),
+        );
+      if (expiredDeleteError) throw expiredDeleteError;
+      if (expiredUploads.length < PAGE_SIZE) break;
+    }
 
     let removedCount = 0;
-    for (let index = 0; index < unreferenced.length; index += DELETE_BATCH_SIZE) {
-      const batch = unreferenced.slice(index, index + DELETE_BATCH_SIZE);
-      const { error } = await bucket.remove(batch);
-      if (error) throw error;
-      removedCount += batch.length;
+
+    for (const [bucketName, activePaths] of activeByBucket) {
+      const bucket = supabase.storage.from(bucketName);
+      const unreferenced: string[] = [];
+
+      const scanFolder = async (folder: string): Promise<void> => {
+        for (let offset = 0; ; offset += PAGE_SIZE) {
+          const { data: entries, error } = await bucket.list(folder, {
+            limit: PAGE_SIZE,
+            offset,
+            sortBy: { column: "created_at", order: "asc" },
+          });
+          if (error) throw error;
+          if (!entries?.length) break;
+
+          for (const entry of entries) {
+            const path = folder ? `${folder}/${entry.name}` : entry.name;
+            const isFolder = entry.id === null && entry.metadata === null;
+
+            if (isFolder) {
+              await scanFolder(path);
+              continue;
+            }
+
+            const createdAt = entry.created_at
+              ? Date.parse(entry.created_at)
+              : Number.NaN;
+            const isOld =
+              Number.isFinite(createdAt) &&
+              Date.now() - createdAt > GRACE_PERIOD_MS;
+
+            if (isOld && !activePaths.has(path)) {
+              unreferenced.push(path);
+            }
+          }
+
+          if (entries.length < PAGE_SIZE) break;
+        }
+      };
+
+      await scanFolder("");
+
+      for (
+        let index = 0;
+        index < unreferenced.length;
+        index += DELETE_BATCH_SIZE
+      ) {
+        const batch = unreferenced.slice(index, index + DELETE_BATCH_SIZE);
+        const { error } = await bucket.remove(batch);
+        if (error) throw error;
+        removedCount += batch.length;
+      }
     }
 
     return NextResponse.json({ removed_count: removedCount });

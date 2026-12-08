@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useRef, useState } from "react";
+import Link from "next/link";
 import { ReportModal } from "@/src/components/ReportModal";
 import type { AddressSuggestion, ReportForm } from "@/src/types";
 
@@ -33,7 +34,7 @@ const defaultForm: ReportForm = {
   reporterEmail: "",
   zip_code: "",
   urgency: "Medium Baseline",
-  media_url: "",
+  photoPath: "",
 };
 
 function getErrorMessage(error: unknown): string {
@@ -56,6 +57,7 @@ export default function HomePage() {
   const [formError, setFormError] = useState("");
   const [locationError, setLocationError] = useState("");
   const [success, setSuccess] = useState<ReportResponse | null>(null);
+  const [captchaToken, setCaptchaToken] = useState("");
 
   const geosearchRequestRef = useRef(0);
 
@@ -76,6 +78,7 @@ export default function HomePage() {
   const resetForm = useCallback(() => {
     geosearchRequestRef.current += 1;
     setForm(defaultForm);
+    setCaptchaToken("");
     setAddressInput("");
     setSuggestions([]);
     setSelectedLocation(null);
@@ -248,7 +251,8 @@ export default function HomePage() {
           reporterEmail,
           lat: selectedLocation[0],
           lng: selectedLocation[1],
-          photoUrl: form.media_url || null,
+          photoPath: form.photoPath || null,
+          captchaToken,
         }),
       });
 
@@ -260,6 +264,7 @@ export default function HomePage() {
       resetForm();
     } catch (error: unknown) {
       console.error("Report submission failed:", getErrorMessage(error));
+      setCaptchaToken("");
       setFormError(getErrorMessage(error) || "We could not save your report. Please try again.");
     } finally {
       setSubmitting(false);
@@ -333,8 +338,9 @@ export default function HomePage() {
               Get it seen.
             </h1>
             <p className="mt-7 max-w-xl text-[1.0625rem] leading-[1.7] text-[#dcebe3]">
-              Tell us about a problem on your block. You do not need an account. We review every
-              report, and nothing goes to an official until you approve it.
+              Tell us about a problem on your block. You do not need an account.
+              Reports are accepted in active pilot districts, and nothing is
+              shared with a representative until you approve it.
             </p>
             <button
               type="button"
@@ -359,7 +365,7 @@ export default function HomePage() {
             {[
               ["Describe it", "Say what is wrong and pick the address. We find your council district for you."],
               ["Confirm your email", "No account to create. One link in your inbox shows the address is yours."],
-              ["We review, you approve", "Nothing is shared with an official until you have seen it and said yes."],
+              ["You choose whether to share", "After email verification, review your report and approve it for an active district pilot. Nothing is delivered before you say yes."],
             ].map(([title, text], index) => (
               <li key={title} className="grid grid-cols-[3.5rem_1fr] gap-4 py-6 sm:grid-cols-[4.5rem_1fr]">
                 <span
@@ -390,13 +396,13 @@ export default function HomePage() {
             <div className="border-l-4 border-[#0d5c3f] pl-5">
               <dt className="text-lg font-bold" style={{ fontFamily: SANS }}>Open now</dt>
               <dd className="mt-1 max-w-md leading-[1.7] text-[#3d4a42]">
-                Report a problem anywhere in New York City and confirm your email.
+                Verify your email and track reports in active pilot districts.
               </dd>
             </div>
             <div className="border-l-4 border-[#f7b500] pl-5">
-              <dt className="text-lg font-bold" style={{ fontFamily: SANS }}>Coming next</dt>
+              <dt className="text-lg font-bold" style={{ fontFamily: SANS }}>Pilot workflow</dt>
               <dd className="mt-1 max-w-md leading-[1.7] text-[#3d4a42]">
-                Sending reports to the right officials, and following what happens to yours.
+                After you approve, assigned representatives can review pilot-district reports and post status updates.
               </dd>
             </div>
           </dl>
@@ -404,10 +410,18 @@ export default function HomePage() {
       </main>
 
       <footer className="border-t border-[#1b1f1d]/15">
-        <p className="mx-auto max-w-6xl px-5 py-8 text-sm leading-6 text-[#4d5a52] sm:px-8">
-          STANCE is an early pilot. Your email address is used to verify your report and is not
-          shown to other residents.
-        </p>
+        <div className="mx-auto flex max-w-6xl flex-col gap-3 px-5 py-8 text-sm leading-6 text-[#4d5a52] sm:flex-row sm:items-center sm:justify-between sm:px-8">
+          <p>
+            STANCE is an early pilot. Your email address is used to verify your
+            report and is not shown to other residents.
+          </p>
+          <Link
+            href="/pilot"
+            className="shrink-0 font-bold text-[#0d5c3f] underline-offset-4 hover:underline"
+          >
+            Pilot partner sign in
+          </Link>
+        </div>
       </footer>
 
       {isModalOpen && (
@@ -427,6 +441,8 @@ export default function HomePage() {
           onSelectSuggestion={handleSelectSuggestion}
           onClose={closeReportModal}
           onSubmit={handleSubmitReport}
+          captchaToken={captchaToken}
+          onCaptchaTokenChange={setCaptchaToken}
         />
       )}
     </div>
