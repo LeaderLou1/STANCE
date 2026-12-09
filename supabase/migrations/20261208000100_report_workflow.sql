@@ -433,11 +433,7 @@ grant select (
   name,
   district,
   district_id,
-  council_member_id,
-  term_start,
-  term_end,
-  created_at,
-  updated_at
+  created_at
 ) on public.representatives to anon, authenticated;
 
 -- The application performs validated mutations through server routes.

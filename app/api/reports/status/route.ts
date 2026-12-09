@@ -7,6 +7,21 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 const TOKEN_PATTERN = /^[0-9a-f]{64}$/;
+const SIGNED_PHOTO_TTL_SECONDS = 300;
+const NO_STORE_HEADERS = { "Cache-Control": "no-store, max-age=0" } as const;
+
+type RoutingStatus =
+  | "pending_approval"
+  | "queued_for_outreach"
+  | "assigned_to_pilot"
+  | "dispatched";
+
+type DistrictRoutingInfo = {
+  id: string;
+  name?: string | null;
+  pilot_active: boolean | null;
+  verified_contact_email: string | null;
+};
 
 function hashToken(token: string): string {
   return createHash("sha256").update(token).digest("hex");
@@ -15,8 +30,46 @@ function hashToken(token: string): string {
 function invalidTokenResponse() {
   return NextResponse.json(
     { error: "This status link is invalid or unavailable." },
-    { status: 404, headers: { "Cache-Control": "no-store, max-age=0" } },
+    { status: 404, headers: NO_STORE_HEADERS },
   );
+}
+
+function resolveRoutingStatus(params: {
+  hasVerifiedContact: boolean;
+  pilotActive: boolean;
+  hasPartner: boolean;
+}): RoutingStatus {
+  if (params.hasVerifiedContact) {
+    return "dispatched";
+  }
+  if (params.pilotActive || params.hasPartner) {
+    return "assigned_to_pilot";
+  }
+  return "queued_for_outreach";
+}
+
+function getApprovalCopy(routingStatus: RoutingStatus): {
+  status: string;
+  note: string;
+} {
+  switch (routingStatus) {
+    case "dispatched":
+      return {
+        status: "Approved for Review",
+        note: "Approved by resident and dispatched to verified district contact.",
+      };
+    case "assigned_to_pilot":
+      return {
+        status: "Approved for Review",
+        note: "Approved by resident and assigned to active district partner queue.",
+      };
+    case "queued_for_outreach":
+    case "pending_approval":
+      return {
+        status: "Logged for District Outreach",
+        note: "Approved by resident and stored in district demand queue for future outreach.",
+      };
+  }
 }
 
 export async function GET(request: Request) {
@@ -30,7 +83,7 @@ export async function GET(request: Request) {
     const { data: report, error: reportError } = await supabase
       .from("reports")
       .select(
-        "id, title, description, category, status, district_id, district_number, lat, lng, created_at, updated_at, reporter_email_verified_at, resident_approved_at, photo_path",
+        "id, title, description, category, status, routing_status, district_id, district_number, lat, lng, created_at, updated_at, reporter_email_verified_at, resident_approved_at, photo_path",
       )
       .eq("status_token_hash", hashToken(token))
       .maybeSingle();
@@ -50,35 +103,45 @@ export async function GET(request: Request) {
         .select("id, status, note, created_at")
         .eq("report_id", report.id)
         .order("created_at", { ascending: true }),
-      supabase
-        .from("districts")
-        .select("id")
-        .eq("id", report.district_id)
-        .eq("pilot_active", true)
-        .maybeSingle(),
-      supabase
-        .from("profiles")
-        .select("id", { count: "exact", head: true })
-        .eq("district_id", report.district_id)
-        .eq("role", "representative"),
+      report.district_id
+        ? supabase
+            .from("districts")
+            .select("id, name, pilot_active, verified_contact_email")
+            .eq("id", report.district_id)
+            .maybeSingle<DistrictRoutingInfo>()
+        : Promise.resolve({ data: null, error: null }),
+      report.district_id
+        ? supabase
+            .from("profiles")
+            .select("id", { count: "exact", head: true })
+            .eq("district_id", report.district_id)
+            .eq("role", "representative")
+        : Promise.resolve({ count: 0, error: null }),
     ]);
 
     if (eventsError || districtError || partnerError) {
       throw eventsError ?? districtError ?? partnerError;
     }
 
-    const pilotAvailable = Boolean(district && assignedPartnerCount);
+    const pilotActive = Boolean(district?.pilot_active);
+    const hasPartner = Boolean(assignedPartnerCount && assignedPartnerCount > 0);
+    const hasVerifiedContact = Boolean(
+      district?.verified_contact_email && district.verified_contact_email.trim().length > 0,
+    );
 
     let photoUrl: string | null = null;
     if (report.photo_path) {
       const { data, error } = await supabase.storage
         .from("report-media")
-        .createSignedUrl(report.photo_path, 300);
+        .createSignedUrl(report.photo_path, SIGNED_PHOTO_TTL_SECONDS);
       if (error || !data?.signedUrl) {
         throw error ?? new Error("Could not sign report photo.");
       }
       photoUrl = data.signedUrl;
     }
+
+    const canApprove =
+      report.status === "Pending Resident Approval" && !report.resident_approved_at;
 
     return NextResponse.json(
       {
@@ -88,6 +151,7 @@ export async function GET(request: Request) {
           description: report.description,
           category: report.category,
           status: report.status,
+          routing_status: report.routing_status,
           district_number: report.district_number,
           lat: report.lat,
           lng: report.lng,
@@ -95,13 +159,14 @@ export async function GET(request: Request) {
           updated_at: report.updated_at,
         },
         events: events ?? [],
-        needsApproval:
-          report.status === "Pending Resident Approval" && pilotAvailable,
-        approvalUnavailable:
-          report.status === "Pending Resident Approval" && !pilotAvailable,
+        needsApproval: canApprove,
+        approvalUnavailable: false,
+        pilotActive,
+        hasPartner,
+        hasVerifiedContact,
         photoUrl,
       },
-      { headers: { "Cache-Control": "no-store, max-age=0" } },
+      { headers: NO_STORE_HEADERS },
     );
   } catch (error: unknown) {
     console.error(
@@ -110,7 +175,7 @@ export async function GET(request: Request) {
     );
     return NextResponse.json(
       { error: "Unable to load report status right now." },
-      { status: 503, headers: { "Cache-Control": "no-store, max-age=0" } },
+      { status: 503, headers: NO_STORE_HEADERS },
     );
   }
 }
@@ -138,39 +203,113 @@ export async function POST(request: Request) {
   try {
     const supabase = createServerAdminClient();
     const tokenHash = hashToken(token);
-    const { data, error } = await supabase.rpc("approve_report", {
-      p_status_token_hash: tokenHash,
-      p_approved_at: new Date().toISOString(),
-    });
 
-    if (error) throw error;
-    if (!data?.length) {
-      const { data: report, error: reportError } = await supabase
-        .from("reports")
-        .select("status, reporter_email_verified_at")
-        .eq("status_token_hash", tokenHash)
-        .maybeSingle();
+    const { data: report, error: reportError } = await supabase
+      .from("reports")
+      .select(
+        "id, status, routing_status, district_id, reporter_email_verified_at, resident_approved_at",
+      )
+      .eq("status_token_hash", tokenHash)
+      .maybeSingle();
 
-      if (reportError) throw reportError;
-      if (
-        report?.reporter_email_verified_at &&
-        report.status === "Pending Resident Approval"
-      ) {
-        return NextResponse.json(
-          {
-            error:
-              "Your report is saved, but this district is not currently accepting pilot submissions.",
-          },
-          { status: 409, headers: { "Cache-Control": "no-store, max-age=0" } },
-        );
-      }
-
+    if (reportError) throw reportError;
+    if (!report || !report.reporter_email_verified_at) {
       return invalidTokenResponse();
     }
 
+    if (report.resident_approved_at) {
+      return NextResponse.json(
+        {
+          ok: true,
+          status: report.status,
+          routingStatus: report.routing_status,
+        },
+        { headers: NO_STORE_HEADERS },
+      );
+    }
+
+    if (report.status !== "Pending Resident Approval") {
+      return NextResponse.json(
+        { error: "This report cannot be approved in its current state." },
+        { status: 409, headers: NO_STORE_HEADERS },
+      );
+    }
+
+    const [{ data: district, error: districtError }, { count: partnerCount, error: partnerError }] =
+      await Promise.all([
+        report.district_id
+          ? supabase
+              .from("districts")
+              .select("id, name, pilot_active, verified_contact_email")
+              .eq("id", report.district_id)
+              .maybeSingle<DistrictRoutingInfo>()
+          : Promise.resolve({ data: null, error: null }),
+        report.district_id
+          ? supabase
+              .from("profiles")
+              .select("id", { count: "exact", head: true })
+              .eq("district_id", report.district_id)
+              .eq("role", "representative")
+          : Promise.resolve({ count: 0, error: null }),
+      ]);
+
+    if (districtError || partnerError) {
+      throw districtError ?? partnerError;
+    }
+
+    const pilotActive = Boolean(district?.pilot_active);
+    const hasPartner = Boolean(partnerCount && partnerCount > 0);
+    const hasVerifiedContact = Boolean(
+      district?.verified_contact_email && district.verified_contact_email.trim().length > 0,
+    );
+
+    const routingStatus = resolveRoutingStatus({
+      hasVerifiedContact,
+      pilotActive,
+      hasPartner,
+    });
+
+    const { status: nextStatus, note: eventNote } = getApprovalCopy(routingStatus);
+    const approvedAt = new Date().toISOString();
+
+    const { data: updatedReport, error: updateError } = await supabase
+      .from("reports")
+      .update({
+        status: nextStatus,
+        routing_status: routingStatus,
+        resident_approved_at: approvedAt,
+        updated_at: approvedAt,
+      })
+      .eq("id", report.id)
+      .is("resident_approved_at", null)
+      .select("id, status, routing_status")
+      .maybeSingle();
+
+    if (updateError) throw updateError;
+    if (!updatedReport) {
+      return NextResponse.json(
+        { error: "Unable to approve this report right now." },
+        { status: 409, headers: NO_STORE_HEADERS },
+      );
+    }
+
+    const { error: eventError } = await supabase
+      .from("report_status_events")
+      .insert({
+        report_id: report.id,
+        status: nextStatus,
+        note: eventNote,
+      });
+
+    if (eventError) throw eventError;
+
     return NextResponse.json(
-      { ok: true, status: data[0].report_status },
-      { headers: { "Cache-Control": "no-store, max-age=0" } },
+      {
+        ok: true,
+        status: updatedReport.status,
+        routingStatus: updatedReport.routing_status,
+      },
+      { headers: NO_STORE_HEADERS },
     );
   } catch (error: unknown) {
     console.error(
@@ -179,7 +318,7 @@ export async function POST(request: Request) {
     );
     return NextResponse.json(
       { error: "Unable to approve this report right now." },
-      { status: 503, headers: { "Cache-Control": "no-store, max-age=0" } },
+      { status: 503, headers: NO_STORE_HEADERS },
     );
   }
 }

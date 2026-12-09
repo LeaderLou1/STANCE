@@ -1,4 +1,3 @@
-
 import { NextResponse } from "next/server";
 import { createHash, randomBytes } from "node:crypto";
 import { createServerAdminClient } from "@/src/lib/serverSupabase";
@@ -55,7 +54,7 @@ function isValidEmail(email: string): boolean {
 
 function isUuid(value: string): boolean {
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
-    value,
+    value
   );
 }
 
@@ -432,7 +431,7 @@ export async function POST(request: Request) {
     if (!isUuid(submittedDistrictId)) {
       return NextResponse.json(
         { error: "Select a verified Council District before submitting." },
-        { status: 400 },
+        { status: 400 }
       );
     }
 
@@ -514,7 +513,10 @@ export async function POST(request: Request) {
         )
       ) {
         return NextResponse.json(
-          { error: "The uploaded image is missing or is not a supported image." },
+          {
+            error:
+              "The uploaded image is missing or is not a supported image.",
+          },
           { status: 400 }
         );
       }
@@ -582,10 +584,12 @@ export async function POST(request: Request) {
           error:
             "The selected location changed after district verification. Please select the address again.",
         },
-        { status: 409 },
+        { status: 409 }
       );
     }
 
+    // Accept all 51 NYC Council districts regardless of pilot_active or assigned partner;
+    // pilot_active and verified_contact_email are evaluated after email verification & approval.
     const { data: district, error: districtError } = await supabase
       .from("districts")
       .select("id, name, jurisdiction")
@@ -594,10 +598,7 @@ export async function POST(request: Request) {
       .maybeSingle();
 
     if (districtError) {
-      console.error(
-        "District verification failed:",
-        districtError.message
-      );
+      console.error("District verification failed:", districtError.message);
 
       return NextResponse.json(
         { error: "Unable to retrieve the verified Council District." },
@@ -607,57 +608,11 @@ export async function POST(request: Request) {
 
     if (!district) {
       return NextResponse.json(
-        { error: "The verified Council District is no longer available. Please select the address again." },
-        { status: 409 },
-      );
-    }
-
-    const { data: pilotDistrict, error: pilotDistrictError } = await supabase
-      .from("districts")
-      .select("pilot_active")
-      .eq("id", district.id)
-      .maybeSingle();
-
-    if (pilotDistrictError || !pilotDistrict) {
-      console.error(
-        "Pilot district configuration lookup failed:",
-        pilotDistrictError?.message ?? "The district record was not found.",
-      );
-      return NextResponse.json(
         {
           error:
-            "Report submissions are not fully configured yet. Please try again later.",
+            "The verified Council District is no longer available. Please select the address again.",
         },
-        { status: 503 },
-      );
-    }
-
-    if (!pilotDistrict.pilot_active) {
-      return NextResponse.json(
-        { error: "Report submissions are not available in this district yet." },
-        { status: 422 },
-      );
-    }
-
-    const { count: assignedPartnerCount, error: partnerLookupError } =
-      await supabase
-        .from("profiles")
-        .select("id", { count: "exact", head: true })
-        .eq("district_id", district.id)
-        .eq("role", "representative");
-
-    if (partnerLookupError) {
-      console.error(
-        "Pilot partner lookup failed:",
-        partnerLookupError.message,
-      );
-      return NextResponse.json(UNAVAILABLE, { status: 503 });
-    }
-
-    if (!assignedPartnerCount) {
-      return NextResponse.json(
-        { error: "Report submissions are not available in this district yet." },
-        { status: 422 },
+        { status: 409 }
       );
     }
 
@@ -745,7 +700,9 @@ export async function POST(request: Request) {
       });
 
     if (eventError) {
-      throw new Error(`Unable to record report creation: ${eventError.message}`);
+      throw new Error(
+        `Unable to record report creation: ${eventError.message}`
+      );
     }
 
     const verificationUrl = new URL("/reports/verify", appUrl.origin);

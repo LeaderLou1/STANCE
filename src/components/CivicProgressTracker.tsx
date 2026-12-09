@@ -16,6 +16,7 @@ interface ReportDetails {
   description: string;
   category: string;
   status: string;
+  routing_status?: string | null;
   created_at: string;
   updated_at: string;
   district_number: number;
@@ -28,6 +29,8 @@ interface StatusPayload {
   events: ReportEvent[];
   needsApproval: boolean;
   approvalUnavailable: boolean;
+  pilotActive?: boolean;
+  hasPartner?: boolean;
   photoUrl: string | null;
 }
 
@@ -45,13 +48,10 @@ export function CivicProgressTracker({
 
   const loadStatus = useCallback(async () => {
     try {
-      const response = await fetch(
-        "/api/reports/status",
-        {
-          headers: { Authorization: `Bearer ${statusToken}` },
-          cache: "no-store",
-        },
-      );
+      const response = await fetch("/api/reports/status", {
+        headers: { Authorization: `Bearer ${statusToken}` },
+        cache: "no-store",
+      });
       const result = (await response.json()) as
         | StatusPayload
         | { error?: string };
@@ -134,7 +134,10 @@ export function CivicProgressTracker({
     );
   }
 
-  const { report, events, needsApproval, approvalUnavailable, photoUrl } = data;
+  const { report, events, needsApproval, pilotActive, photoUrl } = data;
+  const isQueuedForOutreach =
+    report.routing_status === "queued_for_outreach" ||
+    report.status === "Logged for District Outreach";
 
   return (
     <section className="space-y-5 rounded-2xl border border-neutral-200 bg-white p-5 shadow-sm sm:p-6">
@@ -160,10 +163,9 @@ export function CivicProgressTracker({
               Review and approve your report
             </h2>
             <p className="mt-1 text-sm leading-6 text-amber-900">
-              Review the title, description, category, location pin, and photo
-              below. Approving makes those details available to the assigned
-              representative in an active pilot district. Your email is not
-              shared, and the report has not been delivered yet.
+              {pilotActive
+                ? "Review the details below. Approving makes your report available to the assigned partner or verified contact in this district. Your email is not shared."
+                : "Review the details below. This district does not have an active STANCE partner yet—approving logs your report in our citywide district demand queue for future outreach while keeping your email private."}
             </p>
           </div>
           <button
@@ -172,19 +174,25 @@ export function CivicProgressTracker({
             disabled={approving}
             className="min-h-11 rounded-lg bg-neutral-900 px-4 py-2 text-sm font-bold text-white hover:bg-neutral-700 disabled:cursor-not-allowed disabled:opacity-60"
           >
-            {approving ? "Approving..." : "Approve and submit to district"}
+            {approving
+              ? "Approving..."
+              : pilotActive
+                ? "Approve and route report"
+                : "Approve and log report"}
           </button>
         </div>
       )}
 
-      {approvalUnavailable && (
-        <div className="rounded-xl border border-amber-300 bg-amber-50 p-4">
-          <h2 className="text-sm font-extrabold text-amber-950">
-            Pilot submissions are unavailable in this district
+      {!needsApproval && isQueuedForOutreach && (
+        <div className="rounded-xl border border-neutral-200 bg-neutral-50 p-4">
+          <h2 className="text-sm font-extrabold text-neutral-900">
+            Stored in District {report.district_number} demand queue
           </h2>
-          <p className="mt-1 text-sm leading-6 text-amber-900">
-            Your report is saved, but there is currently no active assigned
-            representative pilot for this district. It has not been delivered.
+          <p className="mt-1 text-sm leading-6 text-neutral-700">
+            Your email is verified and your report is saved for District{" "}
+            {report.district_number} outreach and reporting. No outbound email
+            was sent because this district does not yet have a verified partner
+            or contact configured.
           </p>
         </div>
       )}
@@ -246,7 +254,10 @@ export function CivicProgressTracker({
       </div>
 
       {error && (
-        <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-800">
+        <p
+          role="alert"
+          className="rounded-lg bg-red-50 p-3 text-sm text-red-800"
+        >
           {error}
         </p>
       )}
